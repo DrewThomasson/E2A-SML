@@ -53,7 +53,7 @@ class EnglishBookNLP:
 			if not Path(modelPath).is_dir():
 				Path(modelPath).mkdir(parents=True, exist_ok=True)
 
-			if model_params["model"] == "big":
+			if model_params["model"] in ("big", "modern"):
 				entityName="entities_google_bert_uncased_L-6_H-768_A-12-v1.0.model"
 				corefName="coref_google_bert_uncased_L-12_H-768_A-12-v1.0.model"
 				quoteAttribName="speaker_google_bert_uncased_L-12_H-768_A-12-v1.0.1.model"
@@ -69,7 +69,7 @@ class EnglishBookNLP:
 					urllib.request.urlretrieve("http://people.ischool.berkeley.edu/~dbamman/booknlp_models/%s" % corefName, self.coref_model)
 
 				self.quoteAttribModel=os.path.join(modelPath, quoteAttribName)
-				if not Path(self.quoteAttribModel).is_file():
+				if model_params["model"] == "big" and not Path(self.quoteAttribModel).is_file():
 					print("downloading %s" % quoteAttribName)
 					urllib.request.urlretrieve("http://people.ischool.berkeley.edu/~dbamman/booknlp_models/%s" % quoteAttribName, self.quoteAttribModel)
 
@@ -152,7 +152,12 @@ class EnglishBookNLP:
 
 
 			if self.doQuoteAttrib:
-				self.quote_attrib=QuotationAttribution(self.quoteAttribModel)
+				if model_params["model"] == "modern":
+					# imported here: the other models do without a recent transformers
+					from booknlp.english.modern_qa import ModernQuotationAttribution
+					self.quote_attrib=ModernQuotationAttribution(modelPath)
+				else:
+					self.quote_attrib=QuotationAttribution(self.quoteAttribModel)
 
 			
 			if self.doCoref:
