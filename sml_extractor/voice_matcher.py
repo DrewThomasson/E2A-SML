@@ -57,6 +57,21 @@ def scan_voice_library(library_root: str, language: str = "eng") -> dict:
     return library
 
 
+def voice_languages(library_root:str)->list[str]:
+    """The languages the library has voices for."""
+    voices_dir = Path(library_root) / 'voices'
+    if not voices_dir.is_dir():
+        return []
+    # most languages only have empty folders
+    return sorted(path.name for path in voices_dir.iterdir() if any(voices for genders in scan_voice_library(library_root, path.name).values() for voices in genders.values()))
+
+
+def scan_voices_for(library_root:str, language:str)->tuple[dict,dict]:
+    """The voices of a language, and the English ones for when it has too few."""
+    library = scan_voice_library(library_root, language) if language else {}
+    return library, scan_voice_library(library_root) if language != 'eng' else {}
+
+
 def scan_custom_voices(voices_dir: str) -> list:
     """Scan a custom directory for voice files.
 
@@ -82,6 +97,7 @@ def auto_assign_voices(
     characters: list,
     voice_library: dict,
     custom_voices: list | None = None,
+    fallback_library: dict | None = None,
 ) -> dict:
     """Automatically assign voices to characters based on gender and age.
 
@@ -94,6 +110,8 @@ def auto_assign_voices(
         characters: List of character dicts with inferred_gender and inferred_age_category.
         voice_library: Voice library from scan_voice_library().
         custom_voices: Optional list of custom voice file paths.
+        fallback_library: Voices of another language, for when voice_library has
+            no voice left of the right gender.
 
     Returns:
         Dict mapping character normalized_name to voice file path.
@@ -104,7 +122,10 @@ def auto_assign_voices(
     # Reserve a distinct narrator voice before the character pool is exhausted.
     narrator = next((c for c in characters if c.get('normalized_name') == 'Narrator'), None)
     if narrator is not None:
-        voice = _find_best_voice('female', 'adult', voice_library, used_voices, custom_voices)
+        # The narrator reads most of the book: any voice of its language before an English one.
+        # Its gender is known when somebody of the story tells it.
+        gender = narrator.get('inferred_gender') if narrator.get('inferred_gender') in GENDERS else 'female'
+        voice = _find_best_voice(gender, 'adult', voice_library, used_voices) or _find_best_voice(gender, 'adult', fallback_library or {}, used_voices, custom_voices)
         if voice:
             assignments['Narrator'] = voice
             used_voices.add(voice)
@@ -128,7 +149,7 @@ def auto_assign_voices(
         age = char.get("inferred_age_category", "adult")
 
         voice = _find_best_voice(
-            gender, age, voice_library, used_voices, custom_voices
+            gender, age, voice_library, used_voices, custom_voices, fallback_library
         )
         if voice:
             assignments[name] = voice
@@ -142,7 +163,7 @@ def auto_assign_voices(
         gender = alternate_genders[i % 2]
 
         voice = _find_best_voice(
-            gender, age, voice_library, used_voices, custom_voices
+            gender, age, voice_library, used_voices, custom_voices, fallback_library
         )
         if voice:
             assignments[name] = voice
@@ -157,13 +178,15 @@ def _find_best_voice(
     voice_library: dict,
     used_voices: set,
     custom_voices: list | None = None,
+    fallback_library: dict | None = None,
 ) -> str | None:
     """Find the best available voice for given gender and age.
 
     Priority:
     1. Exact age+gender match
     2. Same gender, different age (prefer adult)
-    3. Any available voice
+    3. The same two in the fallback library
+    4. Any available voice
     """
     # Normalize inputs
     if gender not in GENDERS:
@@ -171,28 +194,31 @@ def _find_best_voice(
     if age not in AGE_CATEGORIES:
         age = "adult"
 
-    # Strategy 1: Exact match
-    voice = _pick_unused_voice(voice_library, age, gender, used_voices)
-    if voice:
-        return voice
-
-    # Strategy 2: Same gender, different age (prefer adult > teen > elder > child)
     age_fallback = ["adult", "teen", "elder", "child"]
-    for fallback_age in age_fallback:
-        if fallback_age == age:
-            continue
-        voice = _pick_unused_voice(voice_library, fallback_age, gender, used_voices)
+    libraries = [voice_library, fallback_library or {}]
+    for library in libraries:
+        # Strategy 1: Exact match
+        voice = _pick_unused_voice(library, age, gender, used_voices)
         if voice:
             return voice
+
+        # Strategy 2: Same gender, different age (prefer adult > teen > elder > child)
+        for fallback_age in age_fallback:
+            if fallback_age == age:
+                continue
+            voice = _pick_unused_voice(library, fallback_age, gender, used_voices)
+            if voice:
+                return voice
 
     # Strategy 3: Any available voice
     other_gender = "male" if gender == "female" else "female"
-    for fallback_age in age_fallback:
-        voice = _pick_unused_voice(
-            voice_library, fallback_age, other_gender, used_voices
-        )
-        if voice:
-            return voice
+    for library in libraries:
+        for fallback_age in age_fallback:
+            voice = _pick_unused_voice(
+                library, fallback_age, other_gender, used_voices
+            )
+            if voice:
+                return voice
 
     # Strategy 4: Try custom voices
     if custom_voices:

@@ -5,8 +5,16 @@ services:
       - "7861:7861"
     environment:
       SML_DATA_DIR: /app/data
+      # An OpenAI compatible server in place of Qwen in this container, for example
+      # Ollama on this machine: http://host.docker.internal:11434/v1
+      E2A_SML_LLM_URL: ${E2A_SML_LLM_URL:-}
+      E2A_SML_LLM_API_KEY: ${E2A_SML_LLM_API_KEY:-}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    # Qwen on an NVIDIA GPU, with the NVIDIA Container Toolkit installed:
+    # gpus: all
     volumes:
-      # Persist the standalone voice library and BookNLP models.
+      # Persist the standalone voice library, Qwen and BookNLP models.
       - ./data:/app/data
       # Mount a local output directory to persist generated SML files
       - ./output:/app/output

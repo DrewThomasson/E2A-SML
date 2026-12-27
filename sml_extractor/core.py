@@ -153,7 +153,8 @@ def run_booknlp(
     Args:
         input_file: Path to the input text file.
         output_dir: Directory for BookNLP output files.
-        model: BookNLP model size ('small' or 'big').
+        model: BookNLP model size ('small', 'big', or 'modern': big with the
+            speaker model of ModernBookNLP).
         progress_callback: Optional callable(message, pct) for progress updates.
         data_root: This tool's data directory for the model cache.
 
@@ -212,6 +213,52 @@ def run_booknlp(
         result["book_txt_file"] = book_txt
 
     return result
+
+
+def read_book_text(path:str|Path)->str:
+    """The text of a .txt file. Old ones are not always UTF-8, above all outside English."""
+    raw = Path(path).read_bytes()
+    if raw.startswith((b'\xff\xfe', b'\xfe\xff')):
+        return raw.decode('utf-16', errors='replace')
+    try:
+        return raw.decode('utf-8-sig')
+    except UnicodeDecodeError:
+        from charset_normalizer import from_bytes
+        # one wrong byte in a UTF-8 file does not make it another encoding
+        text = raw.decode('utf-8-sig', errors='replace')
+        found = from_bytes(raw).best() if text.count('\ufffd') > len(text) // 1000 else None
+        return str(found) if found is not None else text
+
+
+def run_llm_reader(
+    input_file:str,
+    data_root:str|Path,
+    model:str='auto',
+    device:str='auto',
+    progress_callback:Callable[[str,int],None]|None=None,
+)->dict:
+    """Find who says each speech of a text file in any language with an LLM.
+
+    Args:
+        input_file: Path to the input text file.
+        data_root: This tool's data directory: llama.cpp, the models and the answers so far.
+        model: One of llm_config.llm_models, 'auto', a .gguf file, or a model of the external server.
+        device: 'auto', 'cuda', 'vulkan' or 'cpu'.
+        progress_callback: Optional callable(message, pct) for progress updates.
+
+    Returns:
+        Dict with keys: 'book_id', 'segments', 'characters', 'language'
+    """
+    import hashlib
+
+    from .llm_reader import LLMReader
+    from .llm_server import LLMServer
+
+    text = read_book_text(input_file)
+    cache_path = Path(data_root) / 'cache' / f"{hashlib.md5(text.encode('utf-8')).hexdigest()}.jsonl"
+    with LLMServer(data_root, model, device, progress_callback) as llm:
+        data = LLMReader(llm, cache_path, progress_callback).read(text)
+    return {"book_id": Path(input_file).stem, **data}
 
 
 def load_booknlp_output(output_dir: str, book_id: str) -> dict:
