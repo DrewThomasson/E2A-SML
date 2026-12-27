@@ -1,9 +1,10 @@
 FROM python:3.10-slim
 COPY --from=ghcr.io/astral-sh/uv:0.9.13 /uv /uvx /bin/
 
-# Install system dependencies (Calibre for ebook conversion)
+# Install system dependencies (Calibre for ebook conversion, OpenMP for llama.cpp)
 RUN apt-get update && apt-get install -y --no-install-recommends \
     calibre \
+    libgomp1 \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
@@ -19,7 +20,7 @@ RUN uv pip install --system --no-cache "$(python -m spacy info en_core_web_sm --
 COPY . .
 RUN python -c "from sml_extractor.core import check_booknlp_installation; ok, message = check_booknlp_installation(); assert ok, message"
 
-# Standalone storage for voices and BookNLP models
+# Standalone storage for voices, Qwen and BookNLP models
 ENV SML_DATA_DIR=/app/data
 RUN mkdir -p /app/data
 

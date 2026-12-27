@@ -46,9 +46,9 @@ class GuiFlowTests(unittest.TestCase):
                 patch.object(web_gui, 'run_booknlp', return_value={'book_id': 'book'}),
                 patch.object(web_gui, 'load_booknlp_output', return_value=data),
                 patch.object(web_gui, 'extract_characters', return_value=chars),
-                patch.object(web_gui, 'scan_voice_library', return_value=library),
+                patch.object(web_gui, 'scan_voices_for', return_value=(library, {})),
             ):
-                result = web_gui.process_book('book.epub', 'big')
+                result = web_gui.process_book('book.epub', 'booknlp', model_size='big')
 
             self.assertEqual(len(result), 9)
             initial_file = Path(result[4])
