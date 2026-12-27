@@ -3,6 +3,7 @@
 import json
 import os
 import re
+import unicodedata
 from pathlib import Path
 
 
@@ -30,6 +31,9 @@ def portable_voice_assignments(voice_assignments:dict[str,str], library_root:str
 
 def speaking_characters(booknlp_data: dict, characters: list) -> list:
     """Return narrator and characters attributed at least one quote."""
+    if 'segments' in booknlp_data:
+        # the LLM reader only lists the ones who speak
+        return characters
     name_map = _build_coref_name_map(booknlp_data.get('book_data'))
     names = {'Narrator'}
     for quote in booknlp_data.get('quotes', []):
@@ -70,7 +74,8 @@ def generate_sml_output(
 
     Args:
         booknlp_data: Dict returned by load_booknlp_output() containing
-            tokens, quotes, book_data, and optionally book_txt.
+            tokens, quotes, book_data, and optionally book_txt, or by
+            LLMReader.read() containing segments.
         characters: List of character dicts with voice assignments.
         output_path: Path to write the SML output file.
         voice_assignments: Optional dict mapping character names to voice file paths.
@@ -87,7 +92,12 @@ def generate_sml_output(
     quotes = booknlp_data.get("quotes")
     book_data = booknlp_data.get("book_data")
 
-    if tokens and quotes is not None:
+    if "segments" in booknlp_data:
+        segments = []
+        for paragraph in booknlp_data["segments"]:
+            segments += [*paragraph, (None, "")]
+        sml_content = _generate_from_segments(segments, char_voice_map, use_macros)
+    elif tokens and quotes is not None:
         sml_content = _generate_from_tokens(
             tokens, quotes, book_data, char_voice_map, use_macros=use_macros
         )
@@ -181,6 +191,11 @@ def _generate_from_tokens(
     if current_words:
         segments.append((current_speaker, _join_tokens(current_words)))
 
+    return _generate_from_segments(segments, char_voice_map, use_macros)
+
+
+def _generate_from_segments(segments:list, char_voice_map:dict, use_macros:bool=True)->str:
+    """Write (speaker, text) segments, speaker None for the end of a paragraph."""
     # Keep every voice block on one text line. Calibre can split a TXT book at
     # headings; an opening tag on a previous line would be stranded in another
     # XHTML document before E2A validates each document separately.
@@ -282,20 +297,20 @@ def _normalize_name(name: str) -> str:
 def clean_tts_text(text: str) -> str:
     """Remove non-standard characters that may cause issues with TTS engines.
 
-    Keeps alphanumeric characters (including accented letters via \\w), spaces,
-    and standard punctuation. Specifically retains:
-    - ASCII and Unicode word characters (letters, digits, underscore)
-    - Whitespace
-    - Common punctuation: . , ! ? ; : " ' ( ) [ ] { } - — – and curly quotes " " ' '
+    Keeps the letters, marks, digits, punctuation and currencies of every script.
+    Removes symbols, pictures, control characters and the marks of a layout (* and #).
     """
     if not text:
         return ""
 
     # Replace non-breaking space with normal space
     text = text.replace('\u00A0', ' ')
-    # Retain word chars, whitespace, and the explicitly listed punctuation variants
-    # (both ASCII and Unicode curly/typographic equivalents)
-    text = re.sub(r'[^\w\s\.,!\?;:\"\'\u2018\u2019()\[\]\{\}\-\u2014\u2013\u201C\u201D]', '', text)
+    # \w has no marks: without them the vowels of Hindi or Thai are lost. The two
+    # joiners (U+200C, U+200D) change the letters of Persian and of Indian scripts
+    text = ''.join(
+        c for c in text
+        if c.isspace() or c in '\u200c\u200d' or unicodedata.category(c) == 'Sc' or (unicodedata.category(c)[0] in 'LMNP' and c not in '*#\\')
+    )
     # Collapse multiple spaces into one
     text = re.sub(r'\s{2,}', ' ', text)
     return text.strip()

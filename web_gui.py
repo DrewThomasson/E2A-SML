@@ -15,14 +15,17 @@ from sml_extractor.core import (
     extract_characters,
     load_booknlp_output,
     run_booknlp,
+    run_llm_reader,
 )
+from sml_extractor.llm_config import external_server, llm_device_env, llm_model_auto, llm_models
 from sml_extractor.sml_generator import generate_sml_output, portable_voice_assignments, resolve_voice_path, speaking_characters
 from sml_extractor.voice_library import configured_library_root, ensure_voice_library
 from sml_extractor.voice_matcher import (
     auto_assign_voices,
     get_voice_category_info,
     get_voice_display_name,
-    scan_voice_library,
+    scan_voices_for,
+    voice_languages,
 )
 
 # Global state for the current session
@@ -66,10 +69,13 @@ def preview_voice(voice_path: str | None) -> str | None:
 
 def process_book(
     input_file:str|None,
-    model_size:str,
+    reader:str='llm',
+    llm_model:str=llm_model_auto,
+    model_size:str='modern',
+    language:str='auto',
     progress:gr.Progress=gr.Progress(),
 )->tuple[object,...]:
-    """Process a book file through BookNLP and extract characters."""
+    """Read a book file with Qwen or BookNLP and extract characters."""
     if input_file is None:
         raise gr.Error("Please upload a book file.")
 
@@ -95,46 +101,54 @@ def process_book(
     except RuntimeError as e:
         raise gr.Error(str(e))
 
-    # Run BookNLP
-    booknlp_dir = os.path.join(work_dir, "booknlp")
-    progress(0.12, desc="Checking BookNLP installation...")
+    if reader == 'llm':
+        try:
+            booknlp_data = run_llm_reader(txt_path, library_root, llm_model, os.environ.get(llm_device_env, 'auto'), lambda message, percent: progress(0.1 + percent * 0.006, desc=message))
+        except Exception as e:
+            raise gr.Error(f"The LLM reader failed: {e}")
+        book_id = booknlp_data["book_id"]
+        characters = booknlp_data["characters"]
+        book_language = booknlp_data["language"]
+    else:
+        # Run BookNLP
+        booknlp_dir = os.path.join(work_dir, "booknlp")
+        progress(0.12, desc="Checking BookNLP installation...")
 
-    ok, msg = check_booknlp_installation()
-    if not ok:
-        raise gr.Error(f"BookNLP is not properly installed:\n{msg}")
+        ok, msg = check_booknlp_installation()
+        if not ok:
+            raise gr.Error(f"BookNLP is not properly installed:\n{msg}")
 
-    progress(0.15, desc=f"Running BookNLP ({model_size} model)... This may take a while.")
+        progress(0.15, desc=f"Running BookNLP ({model_size} model)... This may take a while.")
 
-    try:
-        result = run_booknlp(txt_path, booknlp_dir, model_size, data_root=library_root)
-    except Exception as e:
-        raise gr.Error(f"BookNLP processing failed: {e}")
+        try:
+            result = run_booknlp(txt_path, booknlp_dir, model_size, data_root=library_root)
+        except Exception as e:
+            raise gr.Error(f"BookNLP processing failed: {e}")
 
-    book_id = result["book_id"]
+        book_id = result["book_id"]
+        book_language = 'eng'
+
+        progress(0.6, desc="Loading results...")
+
+        # Load data
+        booknlp_data = load_booknlp_output(booknlp_dir, book_id)
+
+        # Extract characters
+        characters = speaking_characters(booknlp_data, extract_characters(booknlp_data))
     _session_state["book_id"] = book_id
-    _session_state["booknlp_dir"] = booknlp_dir
-
-    progress(0.6, desc="Loading results...")
-
-    # Load data
-    booknlp_data = load_booknlp_output(booknlp_dir, book_id)
     _session_state["booknlp_data"] = booknlp_data
-
-    # Extract characters
-    characters = speaking_characters(booknlp_data, extract_characters(booknlp_data))
     _session_state["characters"] = characters
 
     progress(0.7, desc="Scanning voice library...")
 
     # Scan this tool's voice library
-    voice_library = scan_voice_library(library_root)
-    _session_state["voice_library"] = voice_library
+    voice_library, fallback_library = scan_voices_for(library_root, book_language if language == 'auto' else language)
     _session_state["library_root"] = library_root
 
     # Auto-assign voices based on each character's inferred gender and age
     voice_assignments = {}
-    if voice_library:
-        voice_assignments = auto_assign_voices(characters, voice_library)
+    if voice_library or fallback_library:
+        voice_assignments = auto_assign_voices(characters, voice_library, fallback_library=fallback_library)
     _session_state["voice_assignments"] = voice_assignments
 
     progress(0.8, desc="Preparing character editor...")
@@ -144,7 +158,7 @@ def process_book(
 
     # Build available voices dropdown choices
     char_names = [c.get("normalized_name", "Unknown") for c in characters]
-    voice_choices = _build_voice_choices(voice_library)
+    voice_choices = _build_voice_choices(voice_library) + _build_voice_choices(fallback_library)[1:]
 
     progress(0.9, desc="Generating SML...")
     gen_status, sml_preview, sml_path = generate_output()
@@ -244,7 +258,7 @@ def generate_output(progress:gr.Progress=gr.Progress())->tuple[str,str,str]:
 
     book_txt = booknlp_data.get("book_txt", "")
     has_tokens = bool(booknlp_data.get("tokens"))
-    if not book_txt and not has_tokens:
+    if not book_txt and not has_tokens and "segments" not in booknlp_data:
         raise gr.Error("No book text data found. BookNLP may not have generated output files.")
 
     progress(0.3, desc="Generating SML output...")
@@ -288,7 +302,7 @@ def create_app()->gr.Blocks:
         gr.Markdown(
             """
             # E2A SML
-            Turn an English book into an SML script for [ebook2audiobook](https://github.com/DrewThomasson/ebook2audiobook).
+            Turn a book in any language into an SML script for [ebook2audiobook](https://github.com/DrewThomasson/ebook2audiobook).
             Preview or change character voices, and the download updates automatically.
             """
         )
@@ -302,11 +316,29 @@ def create_app()->gr.Blocks:
                         type="filepath",
                     )
                 with gr.Column(scale=1):
+                    reader = gr.Radio(
+                        [("Qwen: every language", "llm"), ("BookNLP: English only, faster without a GPU", "booknlp")],
+                        value="llm",
+                        label="Reader",
+                    )
+                    llm_model = gr.Dropdown(
+                        [("Automatic", llm_model_auto)] if external_server() else [("Automatic", llm_model_auto)] + [(f"{cfg['label']} ({cfg['size_gb']} GB)", name) for name, cfg in llm_models.items()],
+                        value=llm_model_auto,
+                        label="Qwen model",
+                        info="Automatic: the biggest one your GPU can hold.",
+                    )
                     model_size = gr.Radio(
-                        ["small", "big"],
-                        value="big",
-                        label="Analysis model",
-                        info="Big is more accurate; small is faster.",
+                        ["small", "big", "modern"],
+                        value="modern",
+                        label="BookNLP model",
+                        info="Modern is the most accurate; small is the fastest.",
+                        visible=False,
+                    )
+                    language = gr.Dropdown(
+                        [("The language of the book", "auto")],
+                        value="auto",
+                        label="Voices",
+                        info="Completed with English voices when there are too few.",
                     )
 
             process_btn = gr.Button("Create SML file", variant="primary")
@@ -343,10 +375,19 @@ def create_app()->gr.Blocks:
 
         # --- Wire up events ---
 
+        reader.change(
+            fn=lambda name: (gr.update(visible=name == 'llm'), gr.update(visible=name == 'booknlp')),
+            inputs=[reader],
+            outputs=[llm_model, model_size],
+        )
+
+        # the library may have been downloaded since the start
+        app.load(fn=lambda: gr.update(choices=[("The language of the book", "auto")] + [(code, code) for code in voice_languages(str(configured_library_root()))]), outputs=[language])
+
         # Process book → populate character table, dropdowns, and preview
         process_btn.click(
             fn=process_book,
-            inputs=[input_file, model_size],
+            inputs=[input_file, reader, llm_model, model_size, language],
             outputs=[
                 status_output,
                 char_table,
